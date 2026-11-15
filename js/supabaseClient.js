@@ -25,6 +25,9 @@ const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_HO-UUicauywPk5jsADzDdg_jlRm5Fup
 const SUPABASE_REST_CACHE_TTL = 30 * 1000;
 const supabaseRestCache = new Map();
 
+// Tablas que nunca se cachean porque cambian en tiempo real o determinan el acceso al examen.
+const SUPABASE_NO_CACHE_TABLES = ['evaluaciones_activas', 'resultados', 'notas_adicionales'];
+
 function getHeaderValue(headers, name) {
     if (!headers) return '';
     if (headers instanceof Headers) return headers.get(name) || '';
@@ -37,7 +40,14 @@ function buildRestCacheKey(input, init) {
     const authorization = getHeaderValue(headers, 'Authorization');
     const apikey = getHeaderValue(headers, 'apikey');
 
-    return `${url}|${apikey}|${authorization}`;
+    // Los headers que cambian la forma de la respuesta deben formar parte de la clave
+    // (p. ej. .single() usa Accept distinto con la misma URL).
+    const accept = getHeaderValue(headers, 'Accept');
+    const prefer = getHeaderValue(headers, 'Prefer');
+    const range = getHeaderValue(headers, 'Range');
+    const profile = getHeaderValue(headers, 'Accept-Profile');
+
+    return `${url}|${apikey}|${authorization}|${accept}|${prefer}|${range}|${profile}`;
 }
 
 async function optimizedFetch(input, init = {}) {
@@ -72,6 +82,11 @@ async function optimizedFetch(input, init = {}) {
 
     // No cachear nada que no sea una lectura REST de Supabase.
     if (!isSupabaseRest || method !== 'GET') {
+        return fetch(input, init);
+    }
+
+    const tabla = url.pathname.replace('/rest/v1/', '').split('/')[0];
+    if (SUPABASE_NO_CACHE_TABLES.includes(tabla)) {
         return fetch(input, init);
     }
 

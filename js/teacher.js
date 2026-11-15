@@ -922,19 +922,18 @@ async function handleEnrollStudent(event) {
             await getCurrentModuleProgramId(moduloId);
 
         /*
-         * Buscamos directamente en usuarios.
-         *
-         * Esto permite reconocer tanto los estudiantes creados
-         * por el docente como los estudiantes que se registraron
-         * desde la pantalla de inicio de sesión.
+         * La política RLS no permite al docente consultar usuarios que aún
+         * no están inscritos. La RPC autorizada busca por correo y devuelve
+         * únicamente los datos académicos necesarios para esta operación.
          */
-        const { data: estudiante, error: buscarError } = await db
-            .from('usuarios')
-            .select('id, nombres, apellidos, email, rol, activo')
-            .ilike('email', email)
-            .maybeSingle();
+        const { data: coincidencias, error: buscarError } = await db
+            .rpc('buscar_estudiante_por_email', { p_email: email });
 
         if (buscarError) throw buscarError;
+
+        const estudiante = Array.isArray(coincidencias)
+            ? coincidencias[0]
+            : null;
 
         // No existe ningún usuario con ese correo.
         if (!estudiante) {
@@ -942,41 +941,16 @@ async function handleEnrollStudent(event) {
             return;
         }
 
-        // Existe el usuario, pero no es estudiante.
-        if (estudiante.rol !== 'estudiante') {
-            throw new Error(
-                'El correo ingresado pertenece a un usuario que no tiene el rol de estudiante.'
-            );
+        if (estudiante.activo === false) {
+            throw new Error('Este estudiante se encuentra inactivo.');
         }
 
-        // Validamos que tenga su perfil académico de estudiante.
-        const { data: perfilEstudiante, error: perfilError } = await db
-            .from('estudiantes')
-            .select('usuario_id, programa_id, activo')
-            .eq('usuario_id', estudiante.id)
-            .maybeSingle();
-
-        if (perfilError) throw perfilError;
-
-        if (!perfilEstudiante) {
-            throw new Error(
-                'El usuario está registrado, pero no tiene un perfil académico de estudiante.'
-            );
+        if (!estudiante.programa_id) {
+            throw new Error('El estudiante no tiene un programa académico asignado.');
         }
 
-        if (estudiante.activo === false ||
-            perfilEstudiante.activo === false) {
-
-            throw new Error(
-                'Este estudiante se encuentra inactivo.'
-            );
-        }
-
-        /*
-         * El estudiante debe pertenecer al mismo programa
-         * académico del módulo.
-         */
-        if (perfilEstudiante.programa_id !== programaId) {
+        // El estudiante debe pertenecer al mismo programa del módulo.
+        if (estudiante.programa_id !== programaId) {
             throw new Error(
                 'El estudiante pertenece a un programa diferente y no puede ser inscrito en este módulo.'
             );
@@ -1588,140 +1562,7 @@ function formatGrade(value) {
 }
 
 
-/* ============================== FUNCIONES DE EXPORTACIÓN (Excel / PDF) ============================== */
-
-/**
- * Exporta datos a formato CSV (Excel) y descarga el archivo.
- * @param {Array<Object>} data - Array de objetos con los datos a exportar.
- * @param {string} filename - Nombre del archivo (sin extensión).
- */
-function exportToExcel(data, filename) {
-    if (!data || !data.length) {
-        showToast('No hay datos para exportar.', 'error');
-        return;
-    }
-
-    const headers = Object.keys(data[0]);
-
-    const escapeCell = value => {
-        const text = String(value ?? '').replace(/"/g, '""');
-        return `"${text}"`;
-    };
-
-    const csv = [
-        headers.map(escapeCell).join(';'),
-        ...data.map(row =>
-            headers
-                .map(header => escapeCell(row[header]))
-                .join(';')
-        ),
-    ].join('\r\n');
-
-    const blob = new Blob(
-        ['\uFEFF' + csv],
-        { type: 'text/csv;charset=utf-8;' }
-    );
-
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `${filename}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-}
-
-/**
- * Exporta datos a PDF utilizando la ventana de impresión.
- * @param {Array<Object>} data - Array de objetos con los datos a exportar.
- * @param {string} filename - Nombre del archivo (sin extensión).
- * @param {string} title - Título del reporte.
- */
-function exportToPDF(data, filename, title) {
-    if (!data || !data.length) {
-        showToast('No hay datos para exportar.', 'error');
-        return;
-    }
-
-    const headers = Object.keys(data[0]);
-
-    const html = `
-        <html>
-            <head>
-                <meta charset="utf-8">
-                <title>${escapeHTML(title)}</title>
-                <style>
-                    body {
-                        font-family: Arial, Helvetica, sans-serif;
-                        padding: 24px;
-                        color: #1f2937;
-                    }
-                    h1 { font-size: 18px; margin-bottom: 4px; }
-                    p.meta { font-size: 12px; color: #6b7280; }
-                    table {
-                        width: 100%;
-                        border-collapse: collapse;
-                        margin-top: 16px;
-                        font-size: 12px;
-                    }
-                    th, td {
-                        border: 1px solid #d1d5db;
-                        padding: 6px 8px;
-                        text-align: left;
-                    }
-                    th { background: #f3f4f6; }
-                </style>
-            </head>
-            <body>
-                <h1>${escapeHTML(title)}</h1>
-                <p class="meta">
-                    CEPRODENT &middot;
-                    ${escapeHTML(new Date().toLocaleString())} &middot;
-                    ${data.length} registro(s)
-                </p>
-                <table>
-                    <thead>
-                        <tr>
-                            ${headers
-                                .map(header => `<th>${escapeHTML(header)}</th>`)
-                                .join('')}
-                        </tr>
-                    </thead>
-                    <tbody>
-                        ${data
-                            .map(row => `
-                                <tr>
-                                    ${headers
-                                        .map(header =>
-                                            `<td>${escapeHTML(
-                                                String(row[header] ?? '')
-                                            )}</td>`
-                                        )
-                                        .join('')}
-                                </tr>
-                            `)
-                            .join('')}
-                    </tbody>
-                </table>
-            </body>
-        </html>
-    `;
-
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) {
-        showToast(
-            'Permite las ventanas emergentes para exportar el PDF.',
-            'error'
-        );
-        return;
-    }
-
-    printWindow.document.write(html);
-    printWindow.document.close();
-    printWindow.focus();
-    setTimeout(() => printWindow.print(), 400);
-}
+/* Las funciones exportToExcel / exportToPDF viven ahora en ui.js. */
 
 
 /* ============================== INIT / EVENTOS ============================== */

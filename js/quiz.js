@@ -20,15 +20,20 @@ APP.quiz = {
     answers: {},      // { pregunta_id: 'A' | 'B' | 'C' | 'D' }
     secondsLeft: 0,
     timerId: null,
+    submitting: false,
 };
 
 async function startQuiz(moduloId, moduloNombre) {
+    const userId = APP.user?.id;
+    if (!userId || APP.profile?.rol !== 'estudiante') return;
+    clearQuizSession();
     try {
         const { data, error } = await db.rpc('obtener_preguntas_examen', { p_modulo_id: moduloId });
         if (error) throw error;
+        if (APP.user?.id !== userId) return;
 
-        if (!data || data.length === 0) {
-            showToast('Este módulo aún no tiene suficientes preguntas para presentar el examen.', 'error', 5000);
+        if (!data || data.length < 12) {
+            showToast('Este módulo necesita al menos 12 preguntas activas para presentar el examen.', 'error', 5000);
             return;
         }
 
@@ -38,6 +43,7 @@ async function startQuiz(moduloId, moduloNombre) {
         APP.quiz.currentIndex = 0;
         APP.quiz.answers = {};
         APP.quiz.secondsLeft = QUIZ_DURATION_SECONDS;
+        APP.quiz.submitting = false;
 
         document.getElementById('quizModuleName').textContent = moduloNombre;
         switchView('quizView');
@@ -45,7 +51,9 @@ async function startQuiz(moduloId, moduloNombre) {
         renderQuizDots();
         startQuizTimer();
     } catch (error) {
-        showToast(friendlyError(error), 'error', 6000);
+        if (APP.user?.id === userId) {
+            showToast(friendlyError(error), 'error', 6000);
+        }
     }
 }
 
@@ -129,6 +137,20 @@ function goNextOrSubmit() {
     }
 }
 
+/** Detiene y elimina el estado sensible del examen actual. */
+function clearQuizSession() {
+    if (!APP.quiz) return;
+    if (APP.quiz.timerId) clearInterval(APP.quiz.timerId);
+    APP.quiz.timerId = null;
+    APP.quiz.moduloId = null;
+    APP.quiz.moduloNombre = '';
+    APP.quiz.questions = [];
+    APP.quiz.currentIndex = 0;
+    APP.quiz.answers = {};
+    APP.quiz.secondsLeft = 0;
+    APP.quiz.submitting = false;
+}
+
 /* ------------------------------ Temporizador ------------------------------ */
 
 function startQuizTimer() {
@@ -158,7 +180,11 @@ function updateTimerDisplay() {
 /* ------------------------------ Envío / calificación ------------------------------ */
 
 async function submitQuiz() {
+    if (APP.quiz.submitting || !APP.user?.id || !APP.quiz.moduloId) return;
+    const userId = APP.user.id;
+    APP.quiz.submitting = true;
     clearInterval(APP.quiz.timerId);
+    APP.quiz.timerId = null;
 
     const { questions, answers, moduloId } = APP.quiz;
     const sinResponder = questions.filter(q => !answers[q.id]).length;
@@ -166,6 +192,7 @@ async function submitQuiz() {
     if (sinResponder > 0 && APP.quiz.secondsLeft > 0) {
         const continuar = confirm(`Tienes ${sinResponder} pregunta(s) sin responder. ¿Deseas finalizar de todas formas?`);
         if (!continuar) {
+            APP.quiz.submitting = false;
             startQuizTimer(); // reanuda el conteo si decide seguir respondiendo
             return;
         }
@@ -182,22 +209,42 @@ async function submitQuiz() {
             p_respuestas: respuestas,
         });
         if (error) throw error;
+        if (APP.user?.id !== userId) return;
 
         const resultado = Array.isArray(data) ? data[0] : data;
         showQuizResult(resultado);
     } catch (error) {
-        showToast(friendlyError(error), 'error', 6000);
-        switchView('studentView');
-        loadStudentDashboard();
+        if (APP.user?.id === userId) {
+            const msg = String(error?.message || error);
+            const esFalloDeRed = /Failed to fetch|NetworkError|Load failed|network/i.test(msg);
+            APP.quiz.submitting = false;
+
+            if (esFalloDeRed) {
+                // No se pierde el examen: el estudiante puede reintentar el envío.
+                showToast('No se pudo enviar el examen por un problema de conexión. Tus respuestas siguen aquí: pulsa "Finalizar examen" para reintentar.', 'error', 9000);
+                if (APP.quiz.secondsLeft > 0) startQuizTimer();
+            } else {
+                showToast(friendlyError(error), 'error', 6000);
+                clearQuizSession();
+                switchView('studentView');
+                loadStudentDashboard();
+            }
+        }
     } finally {
-        setButtonLoading(btnNext, false);
+        if (APP.user?.id === userId) {
+            APP.quiz.submitting = false;
+            setButtonLoading(btnNext, false);
+        }
     }
 }
 
 function showQuizResult(resultado) {
+    if (!resultado || resultado.calificacion === undefined || resultado.calificacion === null) {
+        throw new Error('El servidor no devolvió la calificación. Revisa tu historial antes de volver a intentarlo.');
+    }
     const nota = Number(resultado.calificacion).toFixed(1);
     document.getElementById('scoreNumber').textContent = nota;
-    document.getElementById('resultTitle').textContent = resultado.calificacion >= 6
+    document.getElementById('resultTitle').textContent = Number(resultado.calificacion) >= PASS_GRADE
         ? '¡Evaluación aprobada!'
         : 'Evaluación finalizada';
     document.getElementById('resultDetail').textContent =
@@ -210,6 +257,7 @@ function initQuizModule() {
     document.getElementById('btnPrevQuestion').addEventListener('click', goPrevQuestion);
     document.getElementById('btnNextQuestion').addEventListener('click', goNextOrSubmit);
     document.getElementById('btnBackToDashboard').addEventListener('click', () => {
+        clearQuizSession();
         switchView('studentView');
         loadStudentDashboard();
     });

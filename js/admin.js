@@ -172,7 +172,7 @@ async function loadAdminTopProgramas() {
    NAVEGACIÓN ENTRE MÓDULOS ADMINISTRATIVOS
 ====================================================================== */
 
-function showAdminModule(name) {
+async function showAdminModule(name) {
 
     const panels = [
         'adminDashboardPanel',
@@ -2524,7 +2524,7 @@ function renderGradesReport(
             'Modulo':
                 modulesById[grade.modulo_id] ||
                 'Modulo no disponible',
-            'Calificacion': Number(grade.calificacion || 0).toFixed(2),
+            'Calificacion': Number(grade.calificacion || 0).toFixed(1),
             'Correctas': grade.respuestas_correctas ?? '',
             'Total preguntas': grade.total_preguntas ?? '',
             'Fecha': grade.created_at || '',

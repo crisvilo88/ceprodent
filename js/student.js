@@ -25,6 +25,9 @@ APP.student = {
 /* ============================== DASHBOARD ============================== */
 
 async function loadStudentDashboard() {
+    const userId = APP.user?.id;
+    if (!userId || APP.profile?.rol !== 'estudiante') return;
+
     const grid = document.getElementById('studentModulesGrid');
     const empty = document.getElementById('studentEmptyState');
 
@@ -46,9 +49,10 @@ async function loadStudentDashboard() {
         const { data: inscripciones, error: errInsc } = await db
             .from('inscripciones')
             .select('id, estudiante_id, modulo_id')
-            .eq('estudiante_id', APP.user.id);
+            .eq('estudiante_id', userId);
 
         if (errInsc) throw errInsc;
+        if (APP.user?.id !== userId) return;
 
         if (!inscripciones || inscripciones.length === 0) {
             APP.student.modules = [];
@@ -91,6 +95,7 @@ async function loadStudentDashboard() {
             .in('id', moduleIds);
 
         if (errModules) throw errModules;
+        if (APP.user?.id !== userId) return;
 
         /*
          * Cargar los docentes responsables.
@@ -112,6 +117,7 @@ async function loadStudentDashboard() {
                 .in('id', docenteIds);
 
             if (errDocentes) throw errDocentes;
+            if (APP.user?.id !== userId) return;
 
             (docentes || []).forEach(docente => {
                 docentesPorId[docente.id] = docente;
@@ -127,6 +133,7 @@ async function loadStudentDashboard() {
             .in('modulo_id', moduleIds);
 
         if (errEvaluaciones) throw errEvaluaciones;
+        if (APP.user?.id !== userId) return;
 
         const evaluacionesPorModulo = {};
 
@@ -164,9 +171,10 @@ async function loadStudentDashboard() {
                 total_preguntas,
                 created_at
             `)
-            .eq('estudiante_id', APP.user.id)
+            .eq('estudiante_id', userId)
             .order('created_at', { ascending: false });
 
+        if (APP.user?.id !== userId) return;
         if (errRes) {
             console.error(
                 'Error al cargar resultados:',
@@ -190,6 +198,7 @@ async function loadStudentDashboard() {
          * Cargar las notas finales.
          */
         await loadStudentGrades();
+        if (APP.user?.id !== userId) return;
 
         renderStudentModules();
         renderStudentResults(resultados || [], errRes);
@@ -197,6 +206,7 @@ async function loadStudentDashboard() {
         subscribeToEvaluationChanges();
 
     } catch (error) {
+        if (APP.user?.id !== userId) return;
         console.error(
             'Error al cargar el dashboard del estudiante:',
             error
@@ -269,10 +279,9 @@ function renderStudentModules() {
                 <button
                     class="btn-primary"
                     style="width:100%"
-                    onclick="startQuiz(
-                        '${modulo.id}',
-                        '${escapeHTML(modulo.nombre).replace(/'/g, "\\'")}'
-                    )"
+                    data-action="start-quiz"
+                    data-module-id="${escapeHTML(modulo.id)}"
+                    data-module-name="${escapeHTML(modulo.nombre || 'Módulo')}"
                 >
                     <i class="fa-solid fa-pen-to-square"></i>
                     Presentar evaluación
@@ -437,6 +446,9 @@ function renderStudentResults(resultados, error) {
  * que tiene la sesión activa.
  */
 async function loadStudentGrades() {
+    const userId = APP.user?.id;
+    if (!userId || APP.profile?.rol !== 'estudiante') return;
+
     const list = document.getElementById('studentGradesList');
 
     if (!list) return;
@@ -453,17 +465,19 @@ async function loadStudentGrades() {
             .rpc(
                 'obtener_notas_finales',
                 {
-                    p_estudiante_id: APP.user.id
+                    p_estudiante_id: userId
                 }
             );
 
         if (error) throw error;
+        if (APP.user?.id !== userId) return;
 
         APP.student.grades = data || [];
 
         renderStudentGrades(APP.student.grades);
 
     } catch (error) {
+        if (APP.user?.id !== userId) return;
         console.error(
             'Error al cargar las notas finales:',
             error
@@ -605,111 +619,6 @@ function exportStudentGrades(format) {
     }
 }
 
-/* ============================== FUNCIONES DE EXPORTACIÓN (Excel / PDF) ============================== */
-
-/**
- * Exporta datos a formato CSV (Excel) y descarga el archivo.
- * @param {Array<Object>} data - Array de objetos con los datos a exportar.
- * @param {string} filename - Nombre del archivo (sin extensión).
- */
-function exportToExcel(data, filename) {
-    if (!data || !data.length) {
-        showToast('No hay datos para exportar.', 'error');
-        return;
-    }
-
-    const headers = Object.keys(data[0]);
-
-    const escapeCell = value => {
-        const text = String(value ?? '').replace(/"/g, '""');
-        return `"${text}"`;
-    };
-
-    const csv = [
-        headers.map(escapeCell).join(';'),
-        ...data.map(row =>
-            headers
-                .map(header => escapeCell(row[header]))
-                .join(';')
-        ),
-    ].join('\r\n');
-
-    const blob = new Blob(
-        ['\uFEFF' + csv],
-        { type: 'text/csv;charset=utf-8;' }
-    );
-
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `${filename}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-}
-
-/**
- * Exporta datos a PDF utilizando la ventana de impresión.
- * @param {Array<Object>} data - Array de objetos con los datos a exportar.
- * @param {string} filename - Nombre del archivo (sin extensión).
- * @param {string} title - Título del reporte.
- */
-function exportToPDF(data, filename, title) {
-    if (!data || !data.length) {
-        showToast('No hay datos para exportar.', 'error');
-        return;
-    }
-
-    const headers = Object.keys(data[0]);
-
-    const html = `
-        <html>
-            <head>
-                <meta charset="utf-8">
-                <title>${escapeHTML(title)}</title>
-                <style>
-                    body { font-family: Arial, Helvetica, sans-serif; padding: 24px; color: #1f2937; }
-                    h1 { font-size: 18px; margin-bottom: 4px; }
-                    p.meta { font-size: 12px; color: #6b7280; }
-                    table { width: 100%; border-collapse: collapse; margin-top: 16px; font-size: 12px; }
-                    th, td { border: 1px solid #d1d5db; padding: 6px 8px; text-align: left; }
-                    th { background: #f3f4f6; }
-                </style>
-            </head>
-            <body>
-                <h1>${escapeHTML(title)}</h1>
-                <p class="meta">
-                    CEPRODENT &middot;
-                    ${escapeHTML(new Date().toLocaleString())} &middot;
-                    ${data.length} registro(s)
-                </p>
-                <table>
-                    <thead><tr>
-                        ${headers.map(h => `<th>${escapeHTML(h)}</th>`).join('')}
-                    </tr></thead>
-                    <tbody>
-                        ${data.map(row => `
-                            <tr>
-                                ${headers.map(h => `<td>${escapeHTML(String(row[h] ?? ''))}</td>`).join('')}
-                            </tr>
-                        `).join('')}
-                    </tbody>
-                </table>
-            </body>
-        </html>
-    `;
-
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) {
-        showToast('Permite las ventanas emergentes para exportar el PDF.', 'error');
-        return;
-    }
-    printWindow.document.write(html);
-    printWindow.document.close();
-    printWindow.focus();
-    setTimeout(() => printWindow.print(), 400);
-}
 
 /* ============================== TIEMPO REAL ============================== */
 
@@ -733,11 +642,12 @@ function subscribeToEvaluationChanges() {
         )
     );
 
-    if (!moduleIds.size) return;
+    if (!moduleIds.size || !APP.user?.id) return;
+    const subscribedUserId = APP.user.id;
 
     APP.student.realtimeChannel = db
         .channel(
-            `evaluaciones-estudiante-${APP.user.id}`
+            `evaluaciones-estudiante-${subscribedUserId}`
         )
         .on(
             'postgres_changes',
@@ -752,9 +662,11 @@ function subscribeToEvaluationChanges() {
                     payload.old?.modulo_id;
 
                 if (
+                    APP.user?.id === subscribedUserId &&
                     moduloId &&
                     moduleIds.has(moduloId)
                 ) {
+                    if (typeof db.clearRestCache === 'function') db.clearRestCache();
                     loadStudentDashboard();
                 }
             }
@@ -765,13 +677,25 @@ function subscribeToEvaluationChanges() {
 /* ============================== INICIALIZACIÓN ============================== */
 
 function initStudentModule() {
+    const modulesGrid = document.getElementById('studentModulesGrid');
+    if (modulesGrid) {
+        modulesGrid.addEventListener('click', event => {
+            const button = event.target.closest('[data-action="start-quiz"]');
+            if (!button || !modulesGrid.contains(button)) return;
+            startQuiz(button.dataset.moduleId, button.dataset.moduleName || 'Módulo');
+        });
+    }
+
     const refreshButton =
         document.getElementById('btnRefreshStudent');
 
     if (refreshButton) {
         refreshButton.addEventListener(
             'click',
-            loadStudentDashboard
+            () => {
+                if (typeof db.clearRestCache === 'function') db.clearRestCache();
+                loadStudentDashboard();
+            }
         );
     }
 }

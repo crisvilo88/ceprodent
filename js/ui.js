@@ -60,6 +60,9 @@ function friendlyError(error) {
     if (msg.includes('Invalid login credentials')) return 'Correo o contraseña incorrectos.';
     if (msg.includes('already registered')) return 'Ese correo ya está registrado.';
     if (msg.toLowerCase().includes('duplicate key')) return 'Ese registro ya existe.';
+    if (msg.includes('Database error saving new user')) return 'No se pudo crear la cuenta. Verifica nombres, apellidos y programa seleccionado.';
+    if (msg.includes('Failed to fetch') || msg.includes('NetworkError')) return 'Sin conexión con el servidor. Revisa tu internet e inténtalo de nuevo.';
+    if (msg.toLowerCase().includes('infinite recursion')) return 'Error de permisos en la base de datos. Contacta al administrador.';
     return msg;
 }
 
@@ -124,9 +127,13 @@ function extractActiva(evalRelation) {
 
 /* --------------------------- Formato notas --------------------------- */
 
+/** Escala institucional 0.0 – 5.0; se aprueba con 3.0. */
+const PASS_GRADE = 3.0;
+
 function scoreClass(score) {
-    if (score >= 7) return '';
-    if (score >= 5) return 'mid';
+    const n = Number(score);
+    if (n >= 4) return '';
+    if (n >= PASS_GRADE) return 'mid';
     return 'low';
 }
 
@@ -137,4 +144,117 @@ function formatDate(isoString) {
     } catch {
         return isoString;
     }
+}
+
+/* ============================== FUNCIONES DE EXPORTACIÓN (Excel / PDF) ============================== */
+
+/**
+ * Exporta datos a formato CSV (Excel) y descarga el archivo.
+ * @param {Array<Object>} data - Array de objetos con los datos a exportar.
+ * @param {string} filename - Nombre del archivo (sin extensión).
+ */
+function exportToExcel(data, filename) {
+    if (!data || !data.length) {
+        showToast('No hay datos para exportar.', 'error');
+        return;
+    }
+
+    const headers = Object.keys(data[0]);
+
+    const escapeCell = value => {
+        let text = String(value ?? '');
+        // Evita que Excel/LibreOffice interprete contenido exportado como fórmula.
+        if (/^[\s\u0000-\u001f]*[=+@-]/.test(text)) text = `'${text}`;
+        text = text.replace(/"/g, '""');
+        return `"${text}"`;
+    };
+
+    const csv = [
+        headers.map(escapeCell).join(';'),
+        ...data.map(row =>
+            headers
+                .map(header => escapeCell(row[header]))
+                .join(';')
+        ),
+    ].join('\r\n');
+
+    const blob = new Blob(
+        ['\uFEFF' + csv],
+        { type: 'text/csv;charset=utf-8;' }
+    );
+
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${filename}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+}
+
+/**
+ * Exporta datos a PDF utilizando la ventana de impresión.
+ * @param {Array<Object>} data - Array de objetos con los datos a exportar.
+ * @param {string} filename - Nombre del archivo (sin extensión).
+ * @param {string} title - Título del reporte.
+ */
+function exportToPDF(data, filename, title) {
+    if (!data || !data.length) {
+        showToast('No hay datos para exportar.', 'error');
+        return;
+    }
+
+    const headers = Object.keys(data[0]);
+
+    const html = `
+        <html>
+            <head>
+                <meta charset="utf-8">
+                <title>${escapeHTML(title)}</title>
+                <style>
+                    body { font-family: Arial, Helvetica, sans-serif; padding: 24px; color: #1f2937; }
+                    h1 { font-size: 18px; margin-bottom: 4px; }
+                    p.meta { font-size: 12px; color: #6b7280; }
+                    table { width: 100%; border-collapse: collapse; margin-top: 16px; font-size: 12px; }
+                    th, td { border: 1px solid #d1d5db; padding: 6px 8px; text-align: left; }
+                    th { background: #f3f4f6; }
+                </style>
+            </head>
+            <body>
+                <h1>${escapeHTML(title)}</h1>
+                <p class="meta">
+                    CEPRODENT &middot;
+                    ${escapeHTML(new Date().toLocaleString())} &middot;
+                    ${data.length} registro(s)
+                </p>
+                <table>
+                    <thead><tr>
+                        ${headers.map(h => `<th>${escapeHTML(h)}</th>`).join('')}
+                    </tr></thead>
+                    <tbody>
+                        ${data.map(row => `
+                            <tr>
+                                ${headers.map(h => `<td>${escapeHTML(String(row[h] ?? ''))}</td>`).join('')}
+                            </tr>
+                        `).join('')}
+                    </tbody>
+                </table>
+            </body>
+        </html>
+    `;
+
+    const printWindow = window.open('', '_blank');
+    if (!printWindow) {
+        showToast('El navegador bloqueó la ventana emergente. Permítela para exportar a PDF.', 'error', 6000);
+        return;
+    }
+    if (!printWindow) {
+        showToast('Permite las ventanas emergentes para exportar el PDF.', 'error');
+        return;
+    }
+    printWindow.document.write(html);
+    printWindow.document.close();
+    printWindow.focus();
+    setTimeout(() => printWindow.print(), 400);
 }

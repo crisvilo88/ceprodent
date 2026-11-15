@@ -15,24 +15,73 @@ const APP = {
     profile: null
 };
 
+let authOperationId = 0;
+let logoutInProgress = false;
+
+/** Limpia procesos y datos privados antes de abandonar una sesión. */
+function cleanupAppSession() {
+    authOperationId++;
+    logoutInProgress = true;
+
+    if (APP.quiz?.timerId) {
+        clearInterval(APP.quiz.timerId);
+        APP.quiz.timerId = null;
+    }
+    if (typeof clearQuizSession === 'function') {
+        clearQuizSession();
+    }
+    if (typeof unsubscribeStudentRealtime === 'function') {
+        unsubscribeStudentRealtime();
+    }
+
+    if (APP.student) {
+        APP.student.modules = [];
+        APP.student.resultsByModule = {};
+        APP.student.grades = [];
+        APP.student._exportResults = [];
+        APP.student._exportGrades = [];
+    }
+
+    APP.user = null;
+    APP.profile = null;
+
+    if (typeof db?.clearRestCache === 'function') {
+        db.clearRestCache();
+    }
+
+    showAuthScreen();
+}
+
+
 
 /** Se ejecuta al cargar la página e intenta restaurar la sesión activa. */
 async function initAuth() {
-    const { data: { session } } = await db.auth.getSession();
-
-    if (session?.user) {
-        await handleSessionActive(session.user);
-    } else {
-        showAuthScreen();
-    }
-
-    db.auth.onAuthStateChange((event, session) => {
+    // Escuchar el cierre antes de consultar la sesión evita perder el evento.
+    db.auth.onAuthStateChange((event) => {
         if (event === 'SIGNED_OUT') {
-            APP.user = null;
-            APP.profile = null;
-            showAuthScreen();
+            cleanupAppSession();
+            logoutInProgress = false;
         }
     });
+
+    const initOperationId = authOperationId;
+    try {
+        const { data: { session }, error } = await db.auth.getSession();
+        if (error) throw error;
+        if (initOperationId !== authOperationId) return;
+
+        if (session?.user) {
+            logoutInProgress = false;
+            await handleSessionActive(session.user);
+        } else {
+            showAuthScreen();
+        }
+    } catch (error) {
+        console.error('No fue posible restaurar la sesión:', error);
+        cleanupAppSession();
+        logoutInProgress = false;
+        showToast('No fue posible verificar tu sesión. Inicia sesión nuevamente.', 'error');
+    }
 }
 
 
@@ -76,13 +125,17 @@ function showAuthScreen() {
 
 /** Carga el perfil institucional y dirige al usuario según su rol. */
 async function handleSessionActive(user) {
+    if (!user?.id || logoutInProgress) return;
+    const operationId = ++authOperationId;
     APP.user = user;
 
     const { data: profile, error } = await db
         .from('usuarios')
         .select('*')
         .eq('id', user.id)
-        .single();
+        .maybeSingle();
+
+    if (operationId !== authOperationId || APP.user?.id !== user.id) return;
 
     if (error) {
         console.error('Error de Supabase al buscar perfil:', error);
@@ -95,6 +148,8 @@ async function handleSessionActive(user) {
         return;
     }
 
+    if (operationId !== authOperationId || APP.user?.id !== user.id) return;
+
     if (!profile) {
         showToast(
             'No se encontró un perfil institucional para esta cuenta.',
@@ -105,7 +160,7 @@ async function handleSessionActive(user) {
         return;
     }
 
-    if (!profile.activo) {
+    if (profile.activo === false) {
         showToast(
             'Esta cuenta institucional se encuentra inactiva.',
             'error',
@@ -246,8 +301,22 @@ async function handleLogin(event) {
 
 /** Cierra la sesión actual. */
 async function handleLogout() {
-    await db.auth.signOut();
-    showToast('Sesión cerrada.', 'info', 2500);
+    if (logoutInProgress) return;
+
+    // Ocultar inmediatamente el panel y cancelar tareas, sin esperar la red.
+    cleanupAppSession();
+
+    try {
+        const { error } = await db.auth.signOut({ scope: 'local' });
+        if (error) throw error;
+        showToast('Sesión cerrada.', 'info', 2500);
+    } catch (error) {
+        console.error('Error al cerrar sesión:', error);
+        // La interfaz permanece en acceso; se informa si el cierre remoto falló.
+        showToast('Se limpió la sesión local, pero no se pudo confirmar el cierre: ' + friendlyError(error), 'error', 6000);
+    } finally {
+        logoutInProgress = false;
+    }
 }
 
 
@@ -356,116 +425,65 @@ async function loadRegisterPrograms() {
 async function handleRegister(event) {
     event.preventDefault();
 
-    const btn =
-        document.getElementById('btnRegister');
-
-    const nombres =
-        document.getElementById('registerNombres')
-            .value
-            .trim();
-
-    const apellidos =
-        document.getElementById('registerApellidos')
-            .value
-            .trim();
-
-    const programaId =
-        document.getElementById('registerPrograma')
-            .value;
-
-    const email =
-        document.getElementById('registerEmail')
-            .value
-            .trim()
-            .toLowerCase();
-
-    const password =
-        document.getElementById('registerPassword')
-            .value;
-
-    const passwordConfirm =
-        document.getElementById('registerPasswordConfirm')
-            .value;
+    const btn = document.getElementById('btnRegister');
+    const nombres = document.getElementById('registerNombres').value.trim();
+    const apellidos = document.getElementById('registerApellidos').value.trim();
+    const programaId = document.getElementById('registerPrograma').value;
+    const email = document.getElementById('registerEmail').value.trim().toLowerCase();
+    const password = document.getElementById('registerPassword').value;
+    const passwordConfirm = document.getElementById('registerPasswordConfirm').value;
 
     if (!nombres || !apellidos || !programaId || !email || !password) {
-        showToast(
-            'Completa todos los campos del registro.',
-            'error'
-        );
+        showToast('Completa todos los campos del registro.', 'error');
         return;
     }
-
     if (password.length < 6) {
-        showToast(
-            'La contraseña debe tener al menos 6 caracteres.',
-            'error'
-        );
+        showToast('La contraseña debe tener al menos 6 caracteres.', 'error');
         return;
     }
-
     if (password !== passwordConfirm) {
-        showToast(
-            'Las contraseñas no coinciden.',
-            'error'
-        );
+        showToast('Las contraseñas no coinciden.', 'error');
         return;
     }
 
-    setButtonLoading(
-        btn,
-        true,
-        'Creando cuenta...'
-    );
-
+    setButtonLoading(btn, true, 'Creando cuenta...');
     try {
-        /*
-         * Usamos una Edge Function específica para registro público.
-         * El rol se establece en el servidor como "estudiante".
-         */
-        const { data, error } =
-            await db.functions.invoke(
-                'register-student',
-                {
-                    body: {
-                        nombres,
-                        apellidos,
-                        email,
-                        password,
-                        programa_id: programaId
-                    }
+        // La función SQL trigger crea el perfil con rol estudiante. El navegador
+        // nunca puede elegir el rol ni escribir directamente en public.usuarios.
+        const { data, error } = await db.auth.signUp({
+            email,
+            password,
+            options: {
+                data: {
+                    tipo_registro: 'estudiante',
+                    nombres,
+                    apellidos,
+                    programa_id: programaId
                 }
-            );
+            }
+        });
+        if (error) throw error;
+        if (!data?.user) throw new Error('Supabase no confirmó la creación de la cuenta.');
 
-        if (error) {
-            throw error;
+        // Si la confirmación por correo está desactivada, Supabase puede iniciar
+        // sesión automáticamente. Se cierra para mantener al usuario en login.
+        if (data.session) {
+            const { error: signOutError } = await db.auth.signOut({ scope: 'local' });
+            if (signOutError) console.warn('No se pudo cerrar la sesión automática:', signOutError);
         }
-
-        if (data?.error) {
-            throw new Error(data.error);
-        }
-
-        showToast(
-            '¡Cuenta creada correctamente! Ya puedes iniciar sesión.',
-            'success',
-            5000
-        );
 
         showLoginForm();
-
         document.getElementById('email').value = email;
-
-    } catch (error) {
-        console.error(
-            'Error al registrar estudiante:',
-            error
-        );
-
         showToast(
-            friendlyError(error),
-            'error',
-            7000
+            data.session
+                ? 'Cuenta creada correctamente. Ya puedes iniciar sesión.'
+                : 'Cuenta creada. Revisa tu correo si Supabase requiere confirmar la dirección antes de ingresar.',
+            'success',
+            6500
         );
-
+    } catch (error) {
+        console.error('Error al registrar estudiante:', error);
+        showToast(friendlyError(error), 'error', 7000);
     } finally {
         setButtonLoading(btn, false);
     }
