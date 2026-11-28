@@ -84,30 +84,34 @@ const SUPABASE_ANON_KEY = 'sb_publishable_l69o_3QAcMb1z9H0T4gFzA_rpRSGt2-';
 
 con tus valores reales.
 
-### 3.4. Crear las cuentas de docentes y estudiantes
+### 3.4. Registro público de estudiantes e ingreso inmediato
 
-Este sistema **no tiene registro público** (por seguridad institucional:
-nadie debe poder auto-asignarse el rol "docente"). Cada cuenta la crea la
-institución así:
+Los estudiantes pueden crear su propia cuenta desde el formulario **Crear
+cuenta** de la aplicación. El trigger `crear_perfil_estudiante_publico`
+crea automáticamente su perfil en `public.usuarios`, asigna el rol
+`estudiante`, vincula el programa académico y activa la cuenta.
 
-1. En Supabase, ve a **Authentication → Users → Add user**. Ingresa el
-   correo y una contraseña temporal para la persona (docente o estudiante).
-   Guarda/copia el **UUID** que se le asigna.
-2. Ve a **SQL Editor** y ejecuta un INSERT como este (ajusta los datos):
+Para que el estudiante entre inmediatamente después de registrarse, configura
+Supabase una sola vez:
 
-```sql
--- Para un docente
-insert into public.usuarios (id, nombres, apellidos, email, rol)
-values ('e98aec34-2b3c-4708-ac3c-d8cf34911d23', 'CRISTIAN', 'VILORIA', 'cristian.viloria@ceprodent.edu.co', 'docente');
+1. Abre **Authentication → Providers → Email** (en algunas versiones aparece
+   como **Authentication → Sign In / Providers → Email**).
+2. Mantén habilitado **Allow new users to sign up**.
+3. Desactiva **Confirm Email** y guarda los cambios.
 
--- Para un estudiante
-insert into public.usuarios (id, nombres, apellidos, email, rol)
-values ('ffd2995b-2be6-497c-a988-dd7e84612d6d', 'Ana', 'Gómez', 'ana.gomez@ceprodent.edu.co', 'estudiante');
-```
+Con **Confirm Email** desactivado, Supabase confirma automáticamente el correo
+y devuelve una sesión al registro. La aplicación conserva esa sesión y abre
+el panel del estudiante sin pedir un segundo inicio de sesión.
 
-3. Repite para cada persona. (Si prefieres automatizarlo para muchos
-   usuarios, se puede hacer con la Admin API de Supabase o un script,
-   pero para el alcance de este proyecto el proceso manual es suficiente).
+> **Importante:** al desactivar Confirm Email, Supabase ya no verifica que la
+> persona controle la dirección de correo registrada. Mantén contraseñas
+> seguras y monitorea los registros. El formulario público solo permite crear
+> cuentas de estudiante; nunca permite elegir los roles docente o administrador.
+
+Las cuentas de docentes y administradores deben seguir creándose desde el
+flujo administrativo institucional (Authentication / Edge Function
+`create-user`), asignando sus roles desde el servidor. No asignes esos roles
+desde el navegador.
 
 ### 3.5. Habilitar Realtime (activación en vivo del examen)
 
