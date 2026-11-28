@@ -465,22 +465,25 @@ async function handleRegister(event) {
         if (error) throw error;
         if (!data?.user) throw new Error('Supabase no confirmó la creación de la cuenta.');
 
-        // Si la confirmación por correo está desactivada, Supabase puede iniciar
-        // sesión automáticamente. Se cierra para mantener al usuario en login.
-        if (data.session) {
-            const { error: signOutError } = await db.auth.signOut({ scope: 'local' });
-            if (signOutError) console.warn('No se pudo cerrar la sesión automática:', signOutError);
+        // Con Confirm Email desactivado, Supabase devuelve una sesión.
+        // Conservamos esa sesión y llevamos al estudiante directamente al panel.
+        if (!data.session) {
+            showLoginForm();
+            document.getElementById('email').value = email;
+            showToast(
+                'La cuenta fue creada, pero Supabase todavía exige confirmar el correo. Desactiva Confirm Email en Authentication > Providers > Email para permitir el ingreso inmediato.',
+                'error',
+                10000
+            );
+            return;
         }
 
-        showLoginForm();
-        document.getElementById('email').value = email;
-        showToast(
-            data.session
-                ? 'Cuenta creada correctamente. Ya puedes iniciar sesión.'
-                : 'Cuenta creada. Revisa tu correo si Supabase requiere confirmar la dirección antes de ingresar.',
-            'success',
-            6500
-        );
+        registerForm.reset();
+        await handleSessionActive(data.user);
+
+        if (APP.user?.id === data.user.id && APP.profile?.rol === 'estudiante') {
+            showToast('Cuenta creada. ¡Bienvenido/a! Ya ingresaste a CEPRODENT.', 'success', 6500);
+        }
     } catch (error) {
         console.error('Error al registrar estudiante:', error);
         showToast(friendlyError(error), 'error', 7000);
