@@ -392,6 +392,17 @@ select.form-control { appearance: auto; cursor: pointer; }
 .badge-active i { font-size: 0.5rem; }
 .badge-inactive { background: #EEF1F6; color: var(--muted); }
 
+/* Recuperaciones */
+.badge-recovery {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 10px;
+    border-radius: var(--radius-pill);
+    font-size: 0.72rem; font-weight: 700;
+    background: #FFF4E0; color: #B25E09;
+}
+.badge-recovery i { font-size: 0.68rem; }
+.student-item .badge-inactive { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: var(--radius-pill); font-size: 0.72rem; font-weight: 700; }
+
 .eval-title { font-size: 1.12rem; color: var(--ink); font-weight: 700; margin: 0.7rem 0 0.5rem; }
 
 .eval-info { font-size: 0.83rem; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }

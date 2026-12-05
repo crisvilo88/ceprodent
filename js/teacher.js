@@ -743,10 +743,39 @@ async function loadModuleStudents(moduloId) {
             estudiantesPorId[estudiante.id] = estudiante;
         });
 
+        // Notas del módulo y recuperaciones habilitadas (para el estado de cada estudiante)
+        const [resultadosResp, recuperacionesResp] = await Promise.all([
+            db.from('resultados')
+                .select('estudiante_id, calificacion, tipo')
+                .eq('modulo_id', moduloId),
+            db.from('recuperaciones')
+                .select('estudiante_id, usada')
+                .eq('modulo_id', moduloId)
+        ]);
+
+        if (resultadosResp.error) throw resultadosResp.error;
+        if (recuperacionesResp.error) throw recuperacionesResp.error;
+
+        const notaNormalPorEst = {};
+        const notaRecPorEst = {};
+        (resultadosResp.data || []).forEach(r => {
+            if (r.tipo === 'recuperacion') notaRecPorEst[r.estudiante_id] = Number(r.calificacion);
+            else notaNormalPorEst[r.estudiante_id] = Number(r.calificacion);
+        });
+
+        const recPorEst = {};
+        (recuperacionesResp.data || []).forEach(rc => { recPorEst[rc.estudiante_id] = rc; });
+
         // Guardamos los estudiantes en APP.teacher para exportación
         APP.teacher._currentStudents = inscripciones.map(inscripcion => {
             const estudiante = estudiantesPorId[inscripcion.estudiante_id];
-            return estudiante ? { ...estudiante, inscripcion_id: inscripcion.id } : null;
+            return estudiante ? {
+                ...estudiante,
+                inscripcion_id: inscripcion.id,
+                nota_normal: notaNormalPorEst[estudiante.id] ?? null,
+                nota_recuperacion: notaRecPorEst[estudiante.id] ?? null,
+                recuperacion: recPorEst[estudiante.id] || null
+            } : null;
         }).filter(Boolean);
 
         renderStudentList(APP.teacher._currentStudents);
@@ -797,6 +826,49 @@ function renderStudentList(estudiantes) {
             ? ''
             : ' <span class="badge-inactive">Inactivo</span>';
 
+        const notaNormal = estudiante.nota_normal;
+        const notaRec = estudiante.nota_recuperacion;
+        const rec = estudiante.recuperacion;
+
+        // Estado de la evaluación y de la recuperación
+        let estadoEval = notaNormal === null || notaNormal === undefined
+            ? '<span class="badge-inactive">No presentó</span>'
+            : `<span class="result-score ${scoreClass(notaNormal)}" style="font-size:0.72rem; padding:2px 9px">Evaluación: ${notaNormal.toFixed(1)}</span>`;
+
+        if (notaRec !== null && notaRec !== undefined) {
+            estadoEval += ` <span class="badge-recovery"><i class="fa-solid fa-rotate-right"></i> Recuperación: ${notaRec.toFixed(1)}</span>`;
+        } else if (rec && !rec.usada) {
+            estadoEval += ' <span class="badge-recovery"><i class="fa-solid fa-hourglass-half"></i> Recuperación habilitada</span>';
+        }
+
+        // Acciones de recuperación
+        const puedeHabilitar =
+            !rec &&
+            (notaNormal === null || notaNormal === undefined || notaNormal <= RECOVERY_MAX_GRADE);
+
+        let accionRecuperacion = '';
+        if (puedeHabilitar) {
+            accionRecuperacion = `
+                <button
+                    class="btn-secondary btn-compact"
+                    title="Habilitar un único intento de recuperación"
+                    onclick="handleEnableRecovery('${estudiante.id}')"
+                >
+                    <i class="fa-solid fa-rotate-right"></i> Habilitar recuperación
+                </button>
+            `;
+        } else if (rec && !rec.usada) {
+            accionRecuperacion = `
+                <button
+                    class="btn-secondary btn-compact"
+                    title="Cancelar la recuperación habilitada"
+                    onclick="handleRevokeRecovery('${estudiante.id}')"
+                >
+                    <i class="fa-solid fa-ban"></i> Revocar
+                </button>
+            `;
+        }
+
         html += `
             <div class="student-item">
                 <div>
@@ -809,15 +881,23 @@ function renderStudentList(estudiantes) {
                     <div class="s-email">
                         ${escapeHTML(estudiante.email || '')}
                     </div>
+
+                    <div style="margin-top:0.35rem; display:flex; gap:0.4rem; flex-wrap:wrap; align-items:center">
+                        ${estadoEval}
+                    </div>
                 </div>
 
-                <button
-                    class="icon-btn"
-                    title="Quitar del módulo"
-                    onclick="handleUnenroll('${estudiante.inscripcion_id}')"
-                >
-                    <i class="fa-solid fa-user-minus"></i>
-                </button>
+                <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap; justify-content:flex-end">
+                    ${accionRecuperacion}
+
+                    <button
+                        class="icon-btn"
+                        title="Quitar del módulo"
+                        onclick="handleUnenroll('${estudiante.inscripcion_id}')"
+                    >
+                        <i class="fa-solid fa-user-minus"></i>
+                    </button>
+                </div>
             </div>
         `;
     });
@@ -831,6 +911,64 @@ function renderStudentList(estudiantes) {
 
     document.getElementById('btnExportStudentsPDF')
         .addEventListener('click', () => exportTeacherStudents('pdf'));
+}
+
+/* ---------------------------- RECUPERACIONES ---------------------------- */
+
+function getTeacherStudentName(estudianteId) {
+    const est = (APP.teacher._currentStudents || []).find(s => s.id === estudianteId);
+    return est ? `${est.nombres || ''} ${est.apellidos || ''}`.trim() : 'el estudiante';
+}
+
+/** Habilita UN intento de recuperación para un estudiante del módulo actual. */
+async function handleEnableRecovery(estudianteId) {
+    const moduloId = APP.teacher.currentModuleId;
+    if (!moduloId) return;
+
+    const nombre = getTeacherStudentName(estudianteId);
+    const ok = confirm(
+        `¿Habilitar la recuperación a ${nombre}?\n\n` +
+        'Tendrá un único intento, con el mismo formato de la evaluación. ' +
+        'Se tomará la mayor nota entre la evaluación y la recuperación.'
+    );
+    if (!ok) return;
+
+    try {
+        const { error } = await db.rpc('habilitar_recuperacion', {
+            p_modulo_id: moduloId,
+            p_estudiante_id: estudianteId
+        });
+        if (error) throw error;
+
+        if (typeof db.clearRestCache === 'function') db.clearRestCache();
+        showToast(`Recuperación habilitada para ${nombre}.`, 'success', 3000);
+        await loadModuleStudents(moduloId);
+    } catch (error) {
+        showToast(friendlyError(error), 'error', 7000);
+    }
+}
+
+/** Cancela una recuperación habilitada que el estudiante aún no ha presentado. */
+async function handleRevokeRecovery(estudianteId) {
+    const moduloId = APP.teacher.currentModuleId;
+    if (!moduloId) return;
+
+    const nombre = getTeacherStudentName(estudianteId);
+    if (!confirm(`¿Revocar la recuperación habilitada a ${nombre}?`)) return;
+
+    try {
+        const { error } = await db.rpc('revocar_recuperacion', {
+            p_modulo_id: moduloId,
+            p_estudiante_id: estudianteId
+        });
+        if (error) throw error;
+
+        if (typeof db.clearRestCache === 'function') db.clearRestCache();
+        showToast('Recuperación revocada.', 'info', 2500);
+        await loadModuleStudents(moduloId);
+    } catch (error) {
+        showToast(friendlyError(error), 'error', 7000);
+    }
 }
 
 // --- EXPORTACIÓN DE ESTUDIANTES ---
@@ -1179,6 +1317,7 @@ async function loadModuleResults(moduloId) {
             calificacion,
             respuestas_correctas,
             total_preguntas,
+            tipo,
             created_at,
             usuarios ( nombres, apellidos )
         `)
@@ -1210,7 +1349,7 @@ async function loadModuleResults(moduloId) {
             <div class="r-main">
                 <strong>
                     ${escapeHTML(r.usuarios?.nombres || '')}
-                    ${escapeHTML(r.usuarios?.apellidos || '')}
+                    ${escapeHTML(r.usuarios?.apellidos || '')}${tipoResultadoBadge(r.tipo)}
                 </strong>
 
                 <span class="r-meta">

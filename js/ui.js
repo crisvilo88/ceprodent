@@ -130,6 +130,19 @@ function extractActiva(evalRelation) {
 /** Escala institucional 0.0 – 5.0; se aprueba con 3.0. */
 const PASS_GRADE = 3.0;
 
+/**
+ * Nota máxima con la que un estudiante puede recuperar (3.0 o menos).
+ * IMPORTANTE: debe coincidir con la función SQL public.puede_recuperar().
+ */
+const RECOVERY_MAX_GRADE = 3.0;
+
+/** Insignia "Recuperación" para filas de resultados. */
+function tipoResultadoBadge(tipo) {
+    return tipo === 'recuperacion'
+        ? ' <span class="badge-recovery"><i class="fa-solid fa-rotate-right"></i> Recuperación</span>'
+        : '';
+}
+
 function scoreClass(score) {
     const n = Number(score);
     if (n >= 4) return '';

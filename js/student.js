@@ -15,7 +15,9 @@
 
 APP.student = {
     modules: [],
-    resultsByModule: {},
+    resultsByModule: {},          // última evaluación NORMAL por módulo
+    recoveryResultsByModule: {},  // resultado de la RECUPERACIÓN por módulo
+    recoveryByModule: {},         // recuperaciones habilitadas por el docente
     grades: [],
     realtimeChannel: null,
     _exportResults: [],   // para exportación
@@ -57,6 +59,8 @@ async function loadStudentDashboard() {
         if (!inscripciones || inscripciones.length === 0) {
             APP.student.modules = [];
             APP.student.resultsByModule = {};
+            APP.student.recoveryResultsByModule = {};
+            APP.student.recoveryByModule = {};
             APP.student.grades = [];
 
             grid.innerHTML = '';
@@ -169,6 +173,7 @@ async function loadStudentDashboard() {
                 calificacion,
                 respuestas_correctas,
                 total_preguntas,
+                tipo,
                 created_at
             `)
             .eq('estudiante_id', userId)
@@ -183,15 +188,37 @@ async function loadStudentDashboard() {
         }
 
         /*
-         * Guardar solamente el último resultado de cada módulo.
+         * Guardar el último resultado NORMAL y el de RECUPERACIÓN de cada módulo.
          */
         APP.student.resultsByModule = {};
+        APP.student.recoveryResultsByModule = {};
 
         (resultados || []).forEach(resultado => {
-            if (!APP.student.resultsByModule[resultado.modulo_id]) {
-                APP.student.resultsByModule[resultado.modulo_id] =
-                    resultado;
+            const bucket = resultado.tipo === 'recuperacion'
+                ? APP.student.recoveryResultsByModule
+                : APP.student.resultsByModule;
+
+            if (!bucket[resultado.modulo_id]) {
+                bucket[resultado.modulo_id] = resultado;
             }
+        });
+
+        /*
+         * Recuperaciones habilitadas por el docente para este estudiante.
+         */
+        const { data: recuperaciones, error: errRec } = await db
+            .from('recuperaciones')
+            .select('modulo_id, usada')
+            .eq('estudiante_id', userId);
+
+        if (APP.user?.id !== userId) return;
+        if (errRec) {
+            console.error('Error al cargar recuperaciones:', errRec);
+        }
+
+        APP.student.recoveryByModule = {};
+        (recuperaciones || []).forEach(rec => {
+            APP.student.recoveryByModule[rec.modulo_id] = rec;
         });
 
         /*
@@ -228,6 +255,21 @@ async function loadStudentDashboard() {
 
 /* ============================== MÓDULOS ============================== */
 
+/**
+ * ¿Puede el estudiante presentar la recuperación de este módulo?
+ * Debe estar habilitada por el docente, sin usar, y el estudiante no haber
+ * presentado la evaluación o haber sacado RECOVERY_MAX_GRADE o menos.
+ * (El servidor vuelve a validar todo esto.)
+ */
+function studentCanRecover(moduloId) {
+    const rec = APP.student.recoveryByModule[moduloId];
+    if (!rec || rec.usada) return false;
+    if (APP.student.recoveryResultsByModule[moduloId]) return false;
+
+    const normal = APP.student.resultsByModule[moduloId];
+    return !normal || Number(normal.calificacion) <= RECOVERY_MAX_GRADE;
+}
+
 function renderStudentModules() {
     const grid = document.getElementById('studentModulesGrid');
     const empty = document.getElementById('studentEmptyState');
@@ -253,6 +295,11 @@ function renderStudentModules() {
 
         const resultado =
             APP.student.resultsByModule[modulo.id];
+
+        const resultadoRecuperacion =
+            APP.student.recoveryResultsByModule[modulo.id];
+
+        const puedeRecuperar = studentCanRecover(modulo.id);
 
         const docenteNombre = modulo.docente
             ? `${modulo.docente.nombres || ''} ${modulo.docente.apellidos || ''}`.trim()
@@ -301,8 +348,43 @@ function renderStudentModules() {
             `;
         }
 
+        // Botón / estado de la recuperación
+        let botonRecuperacion = '';
+
+        if (puedeRecuperar) {
+            // Si no presentó y la evaluación está cerrada, solo se ofrece la recuperación.
+            if (!resultado && !activa) boton = '';
+
+            botonRecuperacion = `
+                <button
+                    class="btn-primary btn-recovery"
+                    style="width:100%; margin-top:0.6rem"
+                    data-action="start-quiz"
+                    data-tipo="recuperacion"
+                    data-module-id="${escapeHTML(modulo.id)}"
+                    data-module-name="${escapeHTML(modulo.nombre || 'Módulo')}"
+                >
+                    <i class="fa-solid fa-rotate-right"></i>
+                    Presentar recuperación
+                </button>
+            `;
+        } else if (resultadoRecuperacion) {
+            botonRecuperacion = `
+                <button
+                    class="btn-secondary"
+                    style="width:100%; margin-top:0.6rem"
+                    disabled
+                >
+                    <i class="fa-solid fa-rotate-right"></i>
+                    Recuperación presentada · Nota ${Number(
+                        resultadoRecuperacion.calificacion
+                    ).toFixed(1)}
+                </button>
+            `;
+        }
+
         return `
-            <div class="eval-card ${activa ? '' : 'is-inactive'}">
+            <div class="eval-card ${(activa || puedeRecuperar) ? '' : 'is-inactive'}">
                 <div>
                     <span class="eval-badge ${
                         activa
@@ -320,6 +402,13 @@ function renderStudentModules() {
                                 : 'No disponible'
                         }
                     </span>
+
+                    ${puedeRecuperar ? `
+                        <span class="badge-recovery" style="margin-left:0.4rem">
+                            <i class="fa-solid fa-rotate-right"></i>
+                            Recuperación habilitada
+                        </span>
+                    ` : ''}
 
                     <h3 class="eval-title">
                         ${escapeHTML(modulo.nombre || 'Módulo')}
@@ -348,6 +437,7 @@ function renderStudentModules() {
                 </div>
 
                 ${boton}
+                ${botonRecuperacion}
             </div>
         `;
     }).join('');
@@ -383,6 +473,7 @@ function renderStudentResults(resultados, error) {
         const modulo = (APP.student.modules || []).find(m => m.id === r.modulo_id);
         return {
             'Módulo': modulo?.nombre || 'Módulo',
+            'Tipo': r.tipo === 'recuperacion' ? 'Recuperación' : 'Evaluación',
             'Calificación': Number(r.calificacion).toFixed(1),
             'Correctas': r.respuestas_correctas || 0,
             'Total preguntas': r.total_preguntas || 0,
@@ -414,7 +505,7 @@ function renderStudentResults(resultados, error) {
             <div class="result-item">
                 <div class="r-main">
                     <strong>
-                        ${escapeHTML(modulo?.nombre || 'Módulo')}
+                        ${escapeHTML(modulo?.nombre || 'Módulo')}${tipoResultadoBadge(resultado.tipo)}
                     </strong>
                     <span class="r-meta">
                         ${resultado.respuestas_correctas || 0}/${resultado.total_preguntas || 0} correctas ·
@@ -671,6 +762,21 @@ function subscribeToEvaluationChanges() {
                 }
             }
         )
+        .on(
+            'postgres_changes',
+            {
+                event: '*',
+                schema: 'public',
+                table: 'recuperaciones',
+                filter: `estudiante_id=eq.${subscribedUserId}`
+            },
+            () => {
+                if (APP.user?.id === subscribedUserId) {
+                    if (typeof db.clearRestCache === 'function') db.clearRestCache();
+                    loadStudentDashboard();
+                }
+            }
+        )
         .subscribe();
 }
 
@@ -682,7 +788,11 @@ function initStudentModule() {
         modulesGrid.addEventListener('click', event => {
             const button = event.target.closest('[data-action="start-quiz"]');
             if (!button || !modulesGrid.contains(button)) return;
-            startQuiz(button.dataset.moduleId, button.dataset.moduleName || 'Módulo');
+            startQuiz(
+                button.dataset.moduleId,
+                button.dataset.moduleName || 'Módulo',
+                button.dataset.tipo || 'normal'
+            );
         });
     }
 

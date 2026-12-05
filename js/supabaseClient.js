@@ -26,7 +26,7 @@ const SUPABASE_REST_CACHE_TTL = 30 * 1000;
 const supabaseRestCache = new Map();
 
 // Tablas que nunca se cachean porque cambian en tiempo real o determinan el acceso al examen.
-const SUPABASE_NO_CACHE_TABLES = ['evaluaciones_activas', 'resultados', 'notas_adicionales'];
+const SUPABASE_NO_CACHE_TABLES = ['evaluaciones_activas', 'resultados', 'notas_adicionales', 'recuperaciones'];
 
 function getHeaderValue(headers, name) {
     if (!headers) return '';

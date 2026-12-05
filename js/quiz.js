@@ -15,6 +15,7 @@ const QUIZ_DURATION_SECONDS = 15 * 60; // 15 minutos por evaluación
 APP.quiz = {
     moduloId: null,
     moduloNombre: '',
+    tipo: 'normal',   // 'normal' | 'recuperacion'
     questions: [],
     currentIndex: 0,
     answers: {},      // { pregunta_id: 'A' | 'B' | 'C' | 'D' }
@@ -23,12 +24,12 @@ APP.quiz = {
     submitting: false,
 };
 
-async function startQuiz(moduloId, moduloNombre) {
+async function startQuiz(moduloId, moduloNombre, tipo = 'normal') {
     const userId = APP.user?.id;
     if (!userId || APP.profile?.rol !== 'estudiante') return;
     clearQuizSession();
     try {
-        const { data, error } = await db.rpc('obtener_preguntas_examen', { p_modulo_id: moduloId });
+        const { data, error } = await db.rpc('obtener_preguntas_examen', { p_modulo_id: moduloId, p_tipo: tipo });
         if (error) throw error;
         if (APP.user?.id !== userId) return;
 
@@ -39,13 +40,15 @@ async function startQuiz(moduloId, moduloNombre) {
 
         APP.quiz.moduloId = moduloId;
         APP.quiz.moduloNombre = moduloNombre;
+        APP.quiz.tipo = tipo;
         APP.quiz.questions = data;
         APP.quiz.currentIndex = 0;
         APP.quiz.answers = {};
         APP.quiz.secondsLeft = QUIZ_DURATION_SECONDS;
         APP.quiz.submitting = false;
 
-        document.getElementById('quizModuleName').textContent = moduloNombre;
+        document.getElementById('quizModuleName').textContent =
+            tipo === 'recuperacion' ? `${moduloNombre} · Recuperación` : moduloNombre;
         switchView('quizView');
         renderQuizQuestion();
         renderQuizDots();
@@ -144,6 +147,7 @@ function clearQuizSession() {
     APP.quiz.timerId = null;
     APP.quiz.moduloId = null;
     APP.quiz.moduloNombre = '';
+    APP.quiz.tipo = 'normal';
     APP.quiz.questions = [];
     APP.quiz.currentIndex = 0;
     APP.quiz.answers = {};
@@ -186,7 +190,7 @@ async function submitQuiz() {
     clearInterval(APP.quiz.timerId);
     APP.quiz.timerId = null;
 
-    const { questions, answers, moduloId } = APP.quiz;
+    const { questions, answers, moduloId, tipo } = APP.quiz;
     const sinResponder = questions.filter(q => !answers[q.id]).length;
 
     if (sinResponder > 0 && APP.quiz.secondsLeft > 0) {
@@ -207,12 +211,13 @@ async function submitQuiz() {
         const { data, error } = await db.rpc('calificar_examen', {
             p_modulo_id: moduloId,
             p_respuestas: respuestas,
+            p_tipo: tipo,
         });
         if (error) throw error;
         if (APP.user?.id !== userId) return;
 
         const resultado = Array.isArray(data) ? data[0] : data;
-        showQuizResult(resultado);
+        showQuizResult(resultado, tipo);
     } catch (error) {
         if (APP.user?.id === userId) {
             const msg = String(error?.message || error);
@@ -238,17 +243,19 @@ async function submitQuiz() {
     }
 }
 
-function showQuizResult(resultado) {
+function showQuizResult(resultado, tipo = 'normal') {
     if (!resultado || resultado.calificacion === undefined || resultado.calificacion === null) {
         throw new Error('El servidor no devolvió la calificación. Revisa tu historial antes de volver a intentarlo.');
     }
     const nota = Number(resultado.calificacion).toFixed(1);
     document.getElementById('scoreNumber').textContent = nota;
+    const esRecuperacion = tipo === 'recuperacion';
     document.getElementById('resultTitle').textContent = Number(resultado.calificacion) >= PASS_GRADE
-        ? '¡Evaluación aprobada!'
-        : 'Evaluación finalizada';
-    document.getElementById('resultDetail').textContent =
-        `Respondiste correctamente ${resultado.correctas} de ${resultado.total} preguntas. Tu calificación ha sido registrada.`;
+        ? (esRecuperacion ? '¡Recuperación aprobada!' : '¡Evaluación aprobada!')
+        : (esRecuperacion ? 'Recuperación finalizada' : 'Evaluación finalizada');
+    document.getElementById('resultDetail').textContent = esRecuperacion
+        ? `Respondiste correctamente ${resultado.correctas} de ${resultado.total} preguntas. Para este módulo se tomará la mayor nota entre tu evaluación y tu recuperación.`
+        : `Respondiste correctamente ${resultado.correctas} de ${resultado.total} preguntas. Tu calificación ha sido registrada.`;
 
     switchView('resultView');
 }

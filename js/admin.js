@@ -2272,7 +2272,7 @@ async function loadGradesReport(filters = {}) {
         let query = db
             .from('resultados')
             .select(
-                'id, modulo_id, estudiante_id, calificacion, respuestas_correctas, total_preguntas, created_at'
+                'id, modulo_id, estudiante_id, calificacion, respuestas_correctas, total_preguntas, tipo, created_at'
             );
 
 
@@ -2524,6 +2524,7 @@ function renderGradesReport(
             'Modulo':
                 modulesById[grade.modulo_id] ||
                 'Modulo no disponible',
+            'Tipo': grade.tipo === 'recuperacion' ? 'Recuperación' : 'Evaluación',
             'Calificacion': Number(grade.calificacion || 0).toFixed(1),
             'Correctas': grade.respuestas_correctas ?? '',
             'Total preguntas': grade.total_preguntas ?? '',
@@ -2596,7 +2597,7 @@ function renderGradesReport(
 
                                 ${escapeHTML(
                                     studentName
-                                )}
+                                )}${tipoResultadoBadge(grade.tipo)}
 
                             </strong>
 
